@@ -610,7 +610,14 @@ async function importFile(file) {
   if (state.fileJob !== job) return;
   const { pcm } = decoded;
   note.duration = decoded.duration;
-  await save(note);
+  try {
+    await save(note);
+  } catch {
+    if (state.fileJob !== job) return;
+    return rollback('ファイルを保存できませんでした（ブラウザの保存容量が足りない可能性があります）');
+  }
+  // 保存中に中止されていたら、文字起こしを始めない
+  if (state.fileJob !== job) return;
   renderList();
 
   const worker = new Worker(new URL('./whisper-worker.js', import.meta.url), { type: 'module' });

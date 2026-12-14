@@ -12,6 +12,7 @@ const state = {
   search: '',
   inNoteSearch: '',
   rec: null, // 録音中のセッション
+  fileJob: null, // ファイル文字起こしの処理中ジョブ
   starting: false, // マイク許可待ちなど、録音の開始処理中
 };
 
@@ -20,6 +21,8 @@ const settings = {
   set lang(v) { localStorage.setItem('koenote.lang', v); },
   get apiKey() { return localStorage.getItem('koenote.apiKey') || ''; },
   set apiKey(v) { v ? localStorage.setItem('koenote.apiKey', v) : localStorage.removeItem('koenote.apiKey'); },
+  get model() { return localStorage.getItem('koenote.model') || 'onnx-community/whisper-small'; },
+  set model(v) { localStorage.setItem('koenote.model', v); },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -33,6 +36,9 @@ const el = {
   deleteBtn: $('deleteBtn'), transcript: $('transcript'), summaryPanel: $('summaryPanel'), summaryBody: $('summaryBody'),
   closeSummary: $('closeSummary'), player: $('player'), audio: $('audio'), rateSelect: $('rateSelect'),
   settingsDialog: $('settingsDialog'), langSelect: $('langSelect'), apiKeyInput: $('apiKeyInput'), toast: $('toast'),
+  modelSelect: $('modelSelect'), fileInput: $('fileInput'),
+  fileProgress: $('fileProgress'), fileProgressText: $('fileProgressText'), fileProgressBar: $('fileProgressBar'),
+  cancelFileBtn: $('cancelFileBtn'),
 };
 
 // ---------- ユーティリティ ----------
@@ -96,7 +102,7 @@ function renderList() {
     ? notes.map((n) => `
       <li data-id="${n.id}" class="${n.id === state.currentId ? 'active' : ''}">
         <div class="t">${escapeHtml(n.title)}</div>
-        <div class="m">${fmtDate(n.createdAt)} ・ ${fmtTime(n.duration)}${n.summary ? ' ・ 要約あり' : ''}</div>
+        <div class="m">${fmtDate(n.createdAt)} ・ ${fmtTime(n.duration)}${n.transcribing ? ' ・ 文字起こし中' : n.summary ? ' ・ 要約あり' : ''}</div>
       </li>`).join('')
     : `<li class="empty-list">${q ? '一致するノートはありません' : 'まだノートはありません'}</li>`;
 }
@@ -155,6 +161,13 @@ function renderNote() {
   el.recTimer.hidden = !recording && !note.hasAudio && !note.segments.length;
   if (!recording) el.recTimer.textContent = fmtTime(note.duration);
   [el.summaryBtn, el.exportBtn, el.deleteBtn].forEach((b) => (b.disabled = recording));
+  const job = state.fileJob?.noteId === note.id;
+  el.fileProgress.hidden = !job;
+  if (job) {
+    el.summaryBtn.disabled = el.deleteBtn.disabled = true;
+    el.fileProgressText.textContent = state.fileJob.label;
+    el.fileProgressBar.value = state.fileJob.progress;
+  }
   renderSpeakers();
   renderTranscript();
 }
@@ -203,7 +216,9 @@ function renderTranscript() {
   const interim = state.rec?.interimText;
 
   if (!segs.length && !interim) {
-    el.transcript.innerHTML = `<div class="placeholder">${state.rec
+    el.transcript.innerHTML = `<div class="placeholder">${state.fileJob?.noteId === note.id
+      ? '文字起こしが終わった部分から、ここに順に表示されます。'
+      : state.rec
       ? '話し始めてください…'
       : '「● 録音開始」を押して話すと、ここに文字起こしが表示されます。<br>話者ボタンで「いま話している人」を切り替えられます。'}</div>`;
     return;
@@ -500,7 +515,164 @@ el.recBtn.addEventListener('click', () => (state.rec ? stopRecording() : startRe
 el.pauseBtn.addEventListener('click', pauseRecording);
 
 window.addEventListener('beforeunload', (e) => {
-  if (state.rec) { e.preventDefault(); e.returnValue = ''; }
+  if (state.rec || state.fileJob) { e.preventDefault(); e.returnValue = ''; }
+});
+
+// ---------- 音声・動画ファイルの文字起こし（ブラウザ内 Whisper） ----------
+const WHISPER_LANG = { 'ja-JP': 'japanese', 'en-US': 'english', 'zh-CN': 'chinese', 'ko-KR': 'korean' };
+
+// ファイルを 16kHz・モノラルの波形に変換する（Whisper の入力形式）
+async function decodeTo16kMono(file) {
+  const buf = await file.arrayBuffer();
+  const ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+  try {
+    const audio = await ctx.decodeAudioData(buf);
+    if (audio.numberOfChannels === 1) return { pcm: audio.getChannelData(0), duration: audio.duration };
+    const pcm = new Float32Array(audio.length);
+    for (let ch = 0; ch < audio.numberOfChannels; ch++) {
+      const d = audio.getChannelData(ch);
+      for (let i = 0; i < d.length; i++) pcm[i] += d[i] / audio.numberOfChannels;
+    }
+    return { pcm, duration: audio.duration };
+  } finally {
+    ctx.close();
+  }
+}
+
+function setJob(job, patch) {
+  if (state.fileJob !== job) return; // 中止・完了済み
+  Object.assign(job, patch);
+  if (state.currentId === job.noteId) renderNote();
+}
+
+async function importFile(file) {
+  if (state.fileJob) return toast('いま別のファイルを文字起こししています。終わってからお試しください');
+  if (state.rec || state.starting) return toast('録音中です');
+  if (!/^(audio|video)\//.test(file.type) && !/\.(mp3|m4a|wav|aac|ogg|oga|opus|flac|webm|mp4|mov|mkv)$/i.test(file.name)) {
+    return toast('音声または動画のファイルを選んでください');
+  }
+
+  const now = Date.now();
+  const note = {
+    id: uid(),
+    title: file.name.replace(/\.[^.]+$/, '') || `${fmtDate(now)} のファイル`,
+    createdAt: now,
+    updatedAt: now,
+    duration: 0,
+    lang: settings.lang,
+    speakers: ['話者1', '話者2'],
+    segments: [],
+    summary: '',
+    hasAudio: false,
+    source: 'file',
+    transcribing: true,
+  };
+  const job = { noteId: note.id, worker: null, label: '音声を読み込んでいます…', progress: 0, cancelled: false };
+  state.fileJob = job;
+  state.notes.push(note);
+  await db.putAudio(note.id, file);
+  note.hasAudio = true;
+  note.audioType = file.type;
+  await save(note);
+  await openNote(note.id);
+  el.sidebar.classList.remove('open');
+
+  let pcm;
+  try {
+    const decoded = await decodeTo16kMono(file);
+    pcm = decoded.pcm;
+    note.duration = decoded.duration;
+    await save(note);
+    renderList();
+  } catch {
+    // 読み込めなかったファイルはノートごと取り消す
+    state.fileJob = null;
+    state.notes = state.notes.filter((n) => n.id !== note.id);
+    await db.deleteNote(note.id);
+    await db.deleteAudio(note.id);
+    if (state.currentId === note.id) {
+      state.currentId = null;
+      el.noteView.hidden = true;
+      el.emptyState.hidden = false;
+    }
+    renderList();
+    return toast('このファイルの音声を読み込めませんでした（形式に未対応の可能性があります）');
+  }
+  if (job.cancelled) return;
+
+  const worker = new Worker(new URL('./whisper-worker.js', import.meta.url), { type: 'module' });
+  job.worker = worker;
+  setJob(job, { label: '文字起こしの準備をしています…', progress: 0 });
+
+  worker.onmessage = async ({ data }) => {
+    if (state.fileJob !== job) return;
+    if (data.type === 'load') {
+      setJob(job, {
+        label: data.progress < 1
+          ? `文字起こしモデルを読み込み中… ${Math.round(data.progress * 100)}%（初回のみ）`
+          : '文字起こしを始めます…',
+        progress: data.progress < 1 ? data.progress : 0,
+      });
+    } else if (data.type === 'segments') {
+      for (const s of data.segments) {
+        note.segments.push({ id: uid(), start: s.start, end: s.end, speaker: 0, text: s.text });
+      }
+      await save(note);
+      setJob(job, { label: `文字起こし中… ${Math.round(data.progress * 100)}%`, progress: data.progress });
+    } else if (data.type === 'done') {
+      finishJob(note, note.segments.length ? '文字起こしが完了しました' : '音声から言葉を聞き取れませんでした');
+    } else if (data.type === 'error') {
+      finishJob(note, `文字起こしに失敗しました：${data.message}`);
+    }
+  };
+  worker.onerror = (e) => {
+    e.preventDefault?.();
+    finishJob(note, '文字起こしを開始できませんでした（ネットワーク接続を確認してください）');
+  };
+  worker.postMessage(
+    { audio: pcm, model: settings.model, language: WHISPER_LANG[note.lang] || 'japanese' },
+    [pcm.buffer],
+  );
+}
+
+async function finishJob(note, message) {
+  const job = state.fileJob;
+  if (!job || job.noteId !== note.id) return;
+  job.worker?.terminate();
+  state.fileJob = null;
+  note.transcribing = false;
+  // 削除済みのノートは保存し直さない
+  if (state.notes.includes(note)) await save(note);
+  if (state.currentId === note.id) renderNote();
+  renderList();
+  if (message) toast(message);
+}
+
+function chooseFile() {
+  el.fileInput.value = '';
+  el.fileInput.click();
+}
+$('importBtn').addEventListener('click', chooseFile);
+$('emptyImportBtn').addEventListener('click', chooseFile);
+el.fileInput.addEventListener('change', () => {
+  const file = el.fileInput.files[0];
+  if (file) importFile(file);
+});
+
+el.cancelFileBtn.addEventListener('click', () => {
+  const note = state.notes.find((n) => n.id === state.fileJob?.noteId);
+  if (!note) return;
+  state.fileJob.cancelled = true;
+  finishJob(note, 'ファイルの文字起こしを中止しました（ここまでの結果は残っています）');
+});
+
+// ファイルをドラッグ＆ドロップでも受け付ける
+document.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
+document.addEventListener('drop', (e) => {
+  const file = e.dataTransfer?.files?.[0];
+  if (!file) return;
+  e.preventDefault();
+  importFile(file);
 });
 
 // ---------- 書き出し ----------
@@ -658,6 +830,7 @@ el.closeSummary.addEventListener('click', () => (el.summaryPanel.hidden = true))
 function openSettings() {
   el.langSelect.value = settings.lang;
   el.apiKeyInput.value = settings.apiKey;
+  el.modelSelect.value = settings.model;
   el.settingsDialog.showModal();
 }
 $('settingsBtn').addEventListener('click', openSettings);
@@ -665,6 +838,7 @@ el.settingsDialog.addEventListener('close', () => {
   if (el.settingsDialog.returnValue !== 'save') return;
   settings.lang = el.langSelect.value;
   settings.apiKey = el.apiKeyInput.value.trim();
+  settings.model = el.modelSelect.value;
   const note = current();
   if (note && !note.segments.length && !state.rec) { note.lang = settings.lang; save(note); }
   toast('設定を保存しました');
@@ -679,6 +853,8 @@ $('emptyMenuBtn').addEventListener('click', () => el.sidebar.classList.toggle('o
     el.supportHint.textContent = 'このブラウザはリアルタイム文字起こしに対応していません。Chrome・Edge・Safari でお使いください。';
   }
   state.notes = await db.allNotes();
+  // 前回、文字起こしの途中でページを閉じたノートは「途中まで」として残す
+  for (const n of state.notes.filter((x) => x.transcribing)) { n.transcribing = false; db.putNote(n); }
   renderList();
   const latest = [...state.notes].sort((a, b) => b.createdAt - a.createdAt)[0];
   if (latest && window.innerWidth > 820) openNote(latest.id);

@@ -74,6 +74,15 @@ button, input, select { font: inherit; color: inherit; }
 .note { display: flex; flex-direction: column; height: 100%; }
 .note-header { display: flex; align-items: center; gap: 12px; padding: 16px 24px 4px; }
 .menu-toggle { display: none; }
+#emptyImportBtn { margin-top: 12px; }
+
+/* ファイル文字起こしの進捗 */
+.file-progress {
+  display: flex; align-items: center; gap: 12px; padding: 10px 24px;
+  background: var(--accent-soft); border-bottom: 1px solid var(--line); font-size: 14px;
+}
+.file-progress-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-progress progress { flex: 1; min-width: 80px; height: 8px; accent-color: var(--accent); }
 .note-title {
   flex: 1; font-size: 22px; font-weight: 700; border: 1px solid transparent; background: transparent;
   padding: 4px 8px; border-radius: 6px; min-width: 0;
@@ -164,7 +173,7 @@ dialog::backdrop { background: rgba(20, 24, 35, .35); }
   .sidebar.open { transform: none; box-shadow: 0 0 40px rgba(0,0,0,.15); }
   .menu-toggle { display: inline-block; }
   #emptyMenuBtn { margin-top: 12px; }
-  .note-header, .toolbar, .transcript, .player { padding-left: 14px; padding-right: 14px; }
+  .note-header, .toolbar, .transcript, .player, .file-progress { padding-left: 14px; padding-right: 14px; }
   .actions { margin-left: 0; flex-wrap: wrap; }
   .note-meta { display: none; }
   .search.small { width: 120px; }

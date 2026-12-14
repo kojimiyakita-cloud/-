@@ -15,6 +15,8 @@
         <span class="brand-name">KoeNote</span>
       </div>
       <button class="btn btn-primary btn-block" id="newNoteBtn">＋ 新しい録音</button>
+      <button class="btn btn-block" id="importBtn">📁 ファイルから文字起こし</button>
+      <input type="file" id="fileInput" accept="audio/*,video/*" hidden />
       <input type="search" id="searchInput" class="search" placeholder="ノートを検索…" />
       <ul class="note-list" id="noteList"></ul>
       <button class="btn btn-ghost btn-block" id="settingsBtn">⚙ 設定</button>
@@ -26,6 +28,7 @@
         <h1>話すだけで、文字になる。</h1>
         <p>「＋ 新しい録音」を押して話し始めると、リアルタイムで文字起こしされます。<br />録音・文字起こし・要約はノートとしてこのブラウザに保存されます。</p>
         <button class="btn btn-primary btn-lg" id="emptyNewBtn">録音をはじめる</button>
+        <div><button class="btn" id="emptyImportBtn">📁 音声・動画ファイルから文字起こし</button></div>
         <div><button class="btn btn-ghost menu-toggle" id="emptyMenuBtn">☰ ノート一覧</button></div>
         <p class="hint" id="supportHint"></p>
       </div>
@@ -36,6 +39,12 @@
           <input class="note-title" id="noteTitle" aria-label="タイトル" />
           <div class="note-meta" id="noteMeta"></div>
         </header>
+
+        <div class="file-progress" id="fileProgress" hidden>
+          <span class="file-progress-text" id="fileProgressText">準備しています…</span>
+          <progress id="fileProgressBar" max="1"></progress>
+          <button class="btn btn-small" id="cancelFileBtn">中止</button>
+        </div>
 
         <div class="toolbar">
           <div class="rec-controls">
@@ -103,6 +112,13 @@
           <option value="ko-KR">韓国語</option>
         </select>
       </label>
+      <label>ファイル文字起こしの精度
+        <select id="modelSelect">
+          <option value="onnx-community/whisper-small">高精度（初回のみ約250MBをダウンロード）</option>
+          <option value="onnx-community/whisper-base">速さ優先（初回のみ約80MBをダウンロード）</option>
+        </select>
+      </label>
+      <p class="hint">ファイルの文字起こしは Whisper をこのブラウザの中で動かします。音声は外部に送信されません。モデルは初回だけダウンロードされ、2回目からはすぐ始まります。</p>
       <label>Claude APIキー（AI要約用・任意）
         <input type="password" id="apiKeyInput" placeholder="sk-ant-..." autocomplete="off" />
       </label>

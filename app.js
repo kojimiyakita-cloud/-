@@ -569,36 +569,49 @@ async function importFile(file) {
   };
   const job = { noteId: note.id, worker: null, label: '音声を読み込んでいます…', progress: 0, cancelled: false };
   state.fileJob = job;
-  state.notes.push(note);
-  await db.putAudio(note.id, file);
-  note.hasAudio = true;
-  note.audioType = file.type;
-  await save(note);
-  await openNote(note.id);
-  el.sidebar.classList.remove('open');
 
-  let pcm;
-  try {
-    const decoded = await decodeTo16kMono(file);
-    pcm = decoded.pcm;
-    note.duration = decoded.duration;
-    await save(note);
-    renderList();
-  } catch {
-    // 読み込めなかったファイルはノートごと取り消す
-    state.fileJob = null;
+  // 失敗したときはノートごと取り消す
+  const rollback = async (message) => {
+    if (state.fileJob === job) state.fileJob = null;
     state.notes = state.notes.filter((n) => n.id !== note.id);
-    await db.deleteNote(note.id);
-    await db.deleteAudio(note.id);
+    await db.deleteNote(note.id).catch(() => {});
+    await db.deleteAudio(note.id).catch(() => {});
     if (state.currentId === note.id) {
       state.currentId = null;
       el.noteView.hidden = true;
       el.emptyState.hidden = false;
     }
     renderList();
-    return toast('このファイルの音声を読み込めませんでした（形式に未対応の可能性があります）');
+    toast(message);
+  };
+
+  try {
+    await db.putAudio(note.id, file);
+    note.hasAudio = true;
+    note.audioType = file.type;
+    note.audioName = file.name;
+    state.notes.push(note);
+    await save(note);
+  } catch {
+    return rollback('ファイルを保存できませんでした（ブラウザの保存容量が足りない可能性があります）');
   }
-  if (job.cancelled) return;
+  await openNote(note.id);
+  el.sidebar.classList.remove('open');
+
+  let decoded;
+  try {
+    decoded = await decodeTo16kMono(file);
+  } catch {
+    // 読み込み中に中止されていたら、ノートはそのまま残す
+    if (state.fileJob !== job) return;
+    return rollback('このファイルの音声を読み込めませんでした（形式に未対応の可能性があります）');
+  }
+  // 読み込み中に中止・削除されていたら何もしない
+  if (state.fileJob !== job) return;
+  const { pcm } = decoded;
+  note.duration = decoded.duration;
+  await save(note);
+  renderList();
 
   const worker = new Worker(new URL('./whisper-worker.js', import.meta.url), { type: 'module' });
   job.worker = worker;
@@ -717,7 +730,10 @@ el.exportMenu.addEventListener('click', async (e) => {
   } else if (kind === 'audio') {
     const blob = await db.getAudio(note.id);
     if (!blob) return toast('音声がありません');
-    const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
+    const orig = note.audioName?.match(/\.([a-z0-9]{1,5})$/i)?.[1];
+    const t = blob.type;
+    const ext = orig || (t.includes('mp4') ? 'm4a' : t.includes('ogg') ? 'ogg' : t.includes('mpeg') ? 'mp3'
+      : t.includes('wav') ? 'wav' : t.includes('flac') ? 'flac' : 'webm');
     download(`${name}.${ext}`, blob);
   }
   el.exportMenu.hidden = true;

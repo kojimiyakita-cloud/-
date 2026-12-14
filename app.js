@@ -12,6 +12,7 @@ const state = {
   search: '',
   inNoteSearch: '',
   rec: null, // 録音中のセッション
+  starting: false, // マイク許可待ちなど、録音の開始処理中
 };
 
 const settings = {
@@ -103,7 +104,7 @@ function renderList() {
 el.noteList.addEventListener('click', (e) => {
   const li = e.target.closest('li[data-id]');
   if (!li) return;
-  if (state.rec) return toast('録音中は他のノートを開けません');
+  if (state.rec || state.starting) return toast('録音中は他のノートを開けません');
   openNote(li.dataset.id);
   el.sidebar.classList.remove('open');
 });
@@ -306,7 +307,7 @@ el.rateSelect.addEventListener('change', () => (el.audio.playbackRate = Number(e
 
 // ---------- 新規ノート ----------
 async function newNote() {
-  if (state.rec) return toast('録音中です');
+  if (state.rec || state.starting) return toast('録音中です');
   const now = Date.now();
   const note = {
     id: uid(),
@@ -334,8 +335,9 @@ $('emptyNewBtn').addEventListener('click', async () => { if (await newNote()) st
 function elapsed() {
   const r = state.rec;
   if (!r) return 0;
-  const pausedNow = r.paused ? Date.now() - r.pauseStart : 0;
-  return (Date.now() - r.startTs - r.pausedTotal - pausedNow) / 1000;
+  const now = r.endTs ?? Date.now();
+  const pausedNow = r.paused ? now - r.pauseStart : 0;
+  return (now - r.startTs - r.pausedTotal - pausedNow) / 1000;
 }
 
 function pickMime() {
@@ -344,6 +346,18 @@ function pickMime() {
 }
 
 async function startRecording() {
+  if (state.rec || state.starting) return;
+  state.starting = true;
+  el.recBtn.disabled = true;
+  try {
+    await beginRecording();
+  } finally {
+    state.starting = false;
+    el.recBtn.disabled = false;
+  }
+}
+
+async function beginRecording() {
   if (!SpeechRecognition) {
     toast('このブラウザはリアルタイム文字起こしに対応していません（Chrome / Edge / Safari を使ってください）');
     return;
@@ -376,7 +390,8 @@ async function startRecording() {
   };
   state.rec = r;
 
-  recognition.onresult = async (event) => {
+  recognition.onresult = (event) => {
+    if (state.rec !== r) return;
     let interim = '';
     for (let i = event.resultIndex; i < event.results.length; i++) {
       const res = event.results[i];
@@ -408,7 +423,8 @@ async function startRecording() {
 
   // 音声認識は無音などで自動終了するので、録音中は再開し続ける
   recognition.onend = () => {
-    if (state.rec === r && !r.paused && !r.stopping) {
+    if (r.stopping) return r.onStopped?.();
+    if (state.rec === r && !r.paused) {
       try { recognition.start(); } catch { /* すでに開始済み */ }
     }
   };
@@ -440,11 +456,19 @@ async function stopRecording() {
   const r = state.rec;
   if (!r || r.stopping) return;
   r.stopping = true;
+  el.recBtn.disabled = true;
   const { note } = r;
+  const wasPaused = r.paused;
   if (r.paused) { r.pausedTotal += Date.now() - r.pauseStart; r.paused = false; }
+  r.endTs = Date.now(); // 録音時間をここで確定
 
-  try { r.recognition.stop(); } catch { /* ignore */ }
-  // 確定前の途中テキストも残す
+  // 音声認識が残りの確定結果を返し終えるのを待つ（最大2秒。一時停止中なら停止済み）
+  if (!wasPaused) await new Promise((resolve) => {
+    r.onStopped = resolve;
+    setTimeout(resolve, 2000);
+    try { r.recognition.stop(); } catch { resolve(); }
+  });
+  // それでも確定しなかった途中テキストは残す
   if (r.interimText.trim()) {
     note.segments.push({ id: uid(), start: r.segStart ?? elapsed(), end: elapsed(), speaker: state.currentSpeaker, text: r.interimText.trim() });
   }
@@ -464,6 +488,7 @@ async function stopRecording() {
     note.audioType = blob.type;
   }
   state.rec = null;
+  el.recBtn.disabled = false;
   await save(note);
   await loadAudio(note);
   renderNote();
@@ -606,15 +631,17 @@ el.summaryBtn.addEventListener('click', async () => {
     });
 
     let text = '';
-    stream.on('text', (delta) => { text += delta; renderSummary(text); });
+    const isShown = () => state.currentId === note.id;
+    stream.on('text', (delta) => { text += delta; if (isShown()) renderSummary(text); });
     const final = await stream.finalMessage();
     if (final.stop_reason === 'refusal') throw new Error('この内容は要約できませんでした');
 
     note.summary = text.trim();
     await save(note);
-    renderSummary(note.summary);
+    if (isShown()) renderSummary(note.summary);
     renderList();
   } catch (err) {
+    if (state.currentId !== note.id) return toast(`「${note.title}」の要約に失敗しました`);
     const status = err?.status;
     const msg = status === 401 ? 'APIキーが正しくありません'
       : status === 429 ? '利用上限に達しました。しばらくしてからお試しください'

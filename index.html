@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>KoeNote｜AI文字起こしノート</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- サイドバー：ノート一覧 -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <span class="brand-mark">●</span>
+        <span class="brand-name">KoeNote</span>
+      </div>
+      <button class="btn btn-primary btn-block" id="newNoteBtn">＋ 新しい録音</button>
+      <button class="btn btn-block" id="importBtn">📁 ファイルから文字起こし</button>
+      <input type="file" id="fileInput" accept="audio/*,video/*" hidden />
+      <input type="search" id="searchInput" class="search" placeholder="ノートを検索…" />
+      <ul class="note-list" id="noteList"></ul>
+      <button class="btn btn-ghost btn-block" id="settingsBtn">⚙ 設定</button>
+    </aside>
+
+    <!-- メイン -->
+    <main class="main">
+      <div class="empty" id="emptyState">
+        <h1>話すだけで、文字になる。</h1>
+        <p>「＋ 新しい録音」を押して話し始めると、リアルタイムで文字起こしされます。<br />録音・文字起こし・要約はノートとしてこのブラウザに保存されます。</p>
+        <button class="btn btn-primary btn-lg" id="emptyNewBtn">録音をはじめる</button>
+        <div><button class="btn" id="emptyImportBtn">📁 音声・動画ファイルから文字起こし</button></div>
+        <div><button class="btn btn-ghost menu-toggle" id="emptyMenuBtn">☰ ノート一覧</button></div>
+        <p class="hint" id="supportHint"></p>
+      </div>
+
+      <section class="note" id="noteView" hidden>
+        <header class="note-header">
+          <button class="btn btn-ghost menu-toggle" id="menuToggle" aria-label="一覧">☰</button>
+          <input class="note-title" id="noteTitle" aria-label="タイトル" />
+          <div class="note-meta" id="noteMeta"></div>
+        </header>
+
+        <div class="file-progress" id="fileProgress" hidden>
+          <span class="file-progress-text" id="fileProgressText">準備しています…</span>
+          <progress id="fileProgressBar" max="1"></progress>
+          <button class="btn btn-small" id="cancelFileBtn">中止</button>
+        </div>
+
+        <div class="toolbar">
+          <div class="rec-controls">
+            <button class="btn btn-rec" id="recBtn">● 録音開始</button>
+            <button class="btn" id="pauseBtn" hidden>一時停止</button>
+            <span class="rec-timer" id="recTimer">00:00</span>
+            <span class="rec-dot" id="recDot" hidden></span>
+          </div>
+          <div class="speaker-controls" id="speakerControls" title="いま話している人を選ぶと、その話者で記録されます">
+            <span class="label">話者</span>
+            <div class="speaker-buttons" id="speakerButtons"></div>
+            <button class="btn btn-small" id="addSpeakerBtn" title="話者を追加">＋</button>
+          </div>
+          <div class="actions">
+            <input type="search" id="inNoteSearch" class="search small" placeholder="ノート内を検索" />
+            <button class="btn" id="summaryBtn">✨ AI要約</button>
+            <div class="dropdown">
+              <button class="btn" id="exportBtn">書き出し ▾</button>
+              <div class="dropdown-menu" id="exportMenu" hidden>
+                <button data-export="copy">テキストをコピー</button>
+                <button data-export="txt">テキスト（.txt）</button>
+                <button data-export="md">Markdown（.md）</button>
+                <button data-export="srt">字幕（.srt）</button>
+                <button data-export="audio">音声ファイル</button>
+              </div>
+            </div>
+            <button class="btn btn-danger-ghost" id="deleteBtn" title="ノートを削除">🗑</button>
+          </div>
+        </div>
+
+        <div class="content">
+          <div class="transcript" id="transcript"></div>
+          <aside class="summary-panel" id="summaryPanel" hidden>
+            <div class="summary-head">
+              <h2>AI要約</h2>
+              <button class="btn btn-ghost btn-small" id="closeSummary">×</button>
+            </div>
+            <div class="summary-body" id="summaryBody"></div>
+          </aside>
+        </div>
+
+        <footer class="player" id="player" hidden>
+          <audio id="audio" controls preload="metadata"></audio>
+          <select id="rateSelect" aria-label="再生速度">
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2.0x</option>
+          </select>
+        </footer>
+      </section>
+    </main>
+  </div>
+
+  <!-- 設定 -->
+  <dialog id="settingsDialog">
+    <form method="dialog" class="dialog">
+      <h2>設定</h2>
+      <label>文字起こしの言語
+        <select id="langSelect">
+          <option value="ja-JP">日本語</option>
+          <option value="en-US">英語（US）</option>
+          <option value="zh-CN">中国語</option>
+          <option value="ko-KR">韓国語</option>
+        </select>
+      </label>
+      <label>ファイル文字起こしの精度
+        <select id="modelSelect">
+          <option value="onnx-community/whisper-small">高精度（初回のみ約250MBをダウンロード）</option>
+          <option value="onnx-community/whisper-base">速さ優先（初回のみ約80MBをダウンロード）</option>
+        </select>
+      </label>
+      <p class="hint">ファイルの文字起こしは Whisper をこのブラウザの中で動かします。音声は外部に送信されません。モデルは初回だけダウンロードされ、2回目からはすぐ始まります。</p>
+      <label>Claude APIキー（AI要約用・任意）
+        <input type="password" id="apiKeyInput" placeholder="sk-ant-..." autocomplete="off" />
+      </label>
+      <p class="hint">APIキーはこのブラウザ内（localStorage）にだけ保存され、要約時に Anthropic のAPIへ直接送信されます。共用PCでは入力しないでください。</p>
+      <div class="dialog-actions">
+        <button class="btn" value="cancel">キャンセル</button>
+        <button class="btn btn-primary" id="saveSettings" value="save">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
